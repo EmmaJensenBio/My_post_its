@@ -1,0 +1,369 @@
+---
+title: "Modelling Diversity Drivers with GLMMs: The Gentry Transects"
+subtitle: "Statistical & Geospatial Modelling · Self-Study Practical (companion to Session 8)"
+author: "Emma Krüger Jensen"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    theme: flatly
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+#| label: setup
+#| echo: false
+library(tidyverse)
+```
+
+# How this practical works
+
+*Hypothesis under test*: rainfall, elevation, and climate zone drive species richness across Gentry's forest transects — but every locality also sits inside one of a handful of broad geographic **regions**, and localities in the same region plausibly share unmeasured history, biogeography, and evolutionary context that make them more alike than two localities picked at random. Ignoring that isn't a technicality — it's the pseudoreplication problem from Session 2, back again.
+
+**Self-study**, **10 tasks**, same rhythm as the last two practicals:
+
+1.  **A short framing** explains the idea before any code.
+2.  **A task** tells you what to fit, compute, or plot — try it yourself first.
+3.  **A collapsed "Live-coding solution"** shows one way to do it, with output and interpretation. Don't open it until you've had a go.
+4.  **A guiding question** asks you to interpret what you found, before moving on.
+
+::: {.callout-tip title="Setting up"}
+You'll need `tidyverse`, `lme4` (for `lmer()`/`glmer()`), and `lmerTest`.
+
+```{r}
+#| label: student-setup
+#| eval: false
+#install.packages(c("tidyverse", "lme4", "lmerTest"))
+```
+
+Same locality-level table as the last two practicals (`total_richness`, n = 197), with one addition: **`region`**, a coarse four-level geographic grouping (Americas, Africa, Asia, Europe) built from longitude and latitude — this is the nesting structure the hypothesis needs to account for.
+
+```{r}
+#| label: recap-setup
+library(tidyverse)
+library(lme4)
+library(lmerTest)
+
+load("gentry197.RData")
+gentry_coord <- read.table("gentry_coord.txt", header = TRUE, sep = "\t", row.names = 1)
+
+gentry_summary <- gentry_coord
+gentry_summary$locality <- rownames(gentry_coord)
+gentry_summary$total_richness <- sapply(gentry197, ncol)[gentry_summary$locality]
+gentry_summary$abs_lat <- abs(gentry_summary$Lat)
+gentry_summary$climate <- factor(if_else(gentry_summary$abs_lat < 23.5, "Tropical", "Temperate"),
+                                  levels = c("Temperate", "Tropical"))
+gentry_summary$region <- factor(case_when(
+  gentry_summary$Long < -30 ~ "Americas",
+  gentry_summary$Long >= -30 & gentry_summary$Long < 60 & gentry_summary$Lat > 35 ~ "Europe",
+  gentry_summary$Long >= -30 & gentry_summary$Long < 60 & gentry_summary$Lat <= 35 ~ "Africa",
+  TRUE ~ "Asia"))
+
+# Precipitation and elevation rescaled to km, purely for numerical stability in glmer()
+gentry_summary$precip_km <- gentry_summary$Precip / 1000
+gentry_summary$elev_km   <- gentry_summary$Elev / 1000
+
+# Elev and Precip each have one missing locality (different ones); dropping both up front
+# means every model in this practical fits on an identical set of rows -- essential for
+# glmer's drop1()/anova() model comparisons later, which require matching row counts.
+gentry_summary <- gentry_summary |> filter(complete.cases(pick(total_richness, precip_km, elev_km, climate, region)))
+
+table(gentry_summary$region)
+```
+
+```{r}
+#| label: setup-check
+#| echo: false
+nrow(gentry_summary)
+```
+:::
+
+# Part A — Why "Mixed", and Why Bother?
+
+## Task 1 — `lm()`, and the assumption it's quietly making
+
+::: {.callout-important title="📝 Task 1"}
+Fit `total_richness ~ Precip` with plain `lm()`. Then look at `table(gentry_summary$region)` above.
+
+What assumption is `lm()` making about a locality in Europe versus one in Asia that the data itself gives you no reason to believe?
+:::
+
+```{r}
+#| label: t1-sol
+
+lm_precip <- lm(data = gentry_summary, total_richness ~ Precip)
+summary(lm_precip)
+
+# The model assumes that the data is totally independent regardsless of region, because regions isn't part of the model.
+```
+
+**Guiding question:** Session 2 fixed pseudoreplication by summarising to one value per independent unit. Here, you've already done exactly that (one row per locality) — so why isn't the pseudoreplication problem already solved?
+
+## Task 2 — The expensive fix: region as a fixed effect
+
+::: {.callout-important title="📝 Task 2"}
+Fit `total_richness ~ Precip * region` as a plain `glm(family = poisson)`.
+
+Count its coefficients with `length(coef(...))`.
+
+If you only care about the *Precip* effect, and not about how each specific region individually differs, does spending this many parameters feel proportionate?
+:::
+
+```{r}
+#| label: t2-sol
+
+glm_fixed_region <- glm(total_richness ~ Precip * region, data = gentry_summary, family = poisson)
+
+
+length(coef(glm_fixed_region))
+
+# We are not interested in this many coefficients, since we are mostly interested in the precipitation and not all of the interactions between regions. We just want percipitation to be dependent, not independent.
+```
+
+Eight parameters, just to let the intercept and the rainfall slope each differ freely across four regions — three region main effects and three region:Precip interactions, on top of the intercept and Precip itself. Exactly the "17 parameters just for `Beach`" problem the Zuur reading opens with (nine beaches there, four regions here — same arithmetic, smaller scale). And the diagnosis is the same too: **we don't actually want to know each region's specific effect** — we just want our estimate of the *Precip* effect, and its uncertainty, to properly account for the fact that regions differ.
+
+**Guiding question:** What would happen to this parameter count if there were 50 regions instead of 4 — and why does that make the fixed-effects approach fundamentally not scale?
+
+# Part B — Random Intercepts and Random Slopes
+
+## Task 3 — The random-intercept fix
+
+::: {.callout-important title="📝 Task 3"}
+Fit `total_richness ~ precip_km + (1 | region)` with `glmer(family = poisson)`.
+
+Look at the random-effects table in the summary. How many parameters does the region term cost now, compared to Task 2?
+:::
+
+```{r}
+#| label: t3-sol
+
+glmm_ri <- glmer(total_richness ~ precip_km + (1 | region), data = gentry_summary, family = poisson)
+summary(glmm_ri)
+
+# Now we only have 4 parameters (the four regions), so it cost us less than the 8 parameters we had before. Now the model handles the regions as dependent variables in regards to precipitations.
+
+AIC(glm_fixed_region, glmm_ri)
+```
+
+**Guiding question:** `AIC(glm_fixed_region)` and `AIC(glmm_ri)` — check both. Does spending far fewer parameters on `region` cost you anything in model fit?
+
+## Task 4 — Does the *slope* vary by region too?
+
+A random intercept only lets regions differ in their average richness. If the rainfall–richness relationship itself might be steeper in some regions than others, that calls for a **random slope**.
+
+::: {.callout-important title="📝 Task 4"}
+Refit Task 3's model as `total_richness ~ precip_km + (1 + precip_km | region)`.
+
+Look closely at the random-effects table — specifically the correlation between the intercept and slope.
+
+With only 4 regions, should you trust this model as-is?
+:::
+
+```{r}
+#| label: t4-sol
+
+glmm_ri_precip <- glmer(total_richness ~ precip_km + (1 + precip_km | region), data = gentry_summary, family = poisson)
+summary(glmm_ri_precip)
+
+# The correlation is -1, which is bad. There is not a lot of regions or data which makes the model harder to trust. We are asking the model to explain more information than it can carry.
+```
+
+**Guiding question:** Given this, would you report the random-slope model's results in a paper? What would you do instead?
+
+# Part C — Diagnostics and Overdispersion
+
+## Task 5 — Checking dispersion, and a targeted fix
+
+::: {.callout-important title="📝 Task 5"}
+Compute the overdispersion ratio for `glmm_ri` (Task 3): sum of squared Pearson residuals divided by residual degrees of freedom.
+
+Then add a **second** random intercept, one level per locality (`(1 | locality)`) — an *observation-level random effect* — and recheck.
+:::
+
+```{r}
+#| label: t5-sol
+
+pearson <- residuals(glmm_ri,
+                     type = "pearson")
+
+Overdis <- sum(pearson^2/df.residual(glmm_ri))
+
+Overdis
+
+# The overdispersion is way over 1, which is not good
+
+glmm_ri2 <- glmer(total_richness ~ precip_km + (1 | region) + (1 | locality), data = gentry_summary, family = poisson)
+summary(glmm_ri2)
+
+pearson2 <- residuals(glmm_ri2,
+                     type = "pearson")
+Overdis2 <- sum(pearson2^2/df.residual(glmm_ri2))
+
+Overdis2
+
+# Now it is over one -> way better
+```
+
+**Guiding question:** An OLRE will always drive the Pearson-based ratio toward a small number, close to zero, more or less by construction. What does that mean for using this specific ratio as evidence that the *rest* of the model is now well-specified?
+
+# Part D — Interactions in a GLMM
+
+## Task 6 — ANCOVA: does climate zone change the rainfall effect?
+
+::: {.callout-important title="📝 Task 6"}
+Fit `total_richness ~ precip_km * climate + (1 | region) + (1 | locality)`.
+
+Look at the `region` random effect's estimated variance. Has something changed compared to Task 5?
+:::
+
+```{r}
+#| label: t6-sol
+
+glmm_climate <- glmer(total_richness ~ precip_km * climate + (1 | region) + (1 | locality), data = gentry_summary, family = poisson)
+
+summary(glmm_climate)
+
+# The variance for regions has become smaller. Climate and regions are almost the same, so variance becomes smaller. Variance in the response is already explained because of the regions and climate. which are explaining the same variation.
+
+```
+
+**Guiding question:** Given what happened here, would you keep `region` in this particular model at all? What would you check before deciding?
+
+## Task 7 — Two continuous predictors together
+
+::: {.callout-important title="📝 Task 7"}
+Fit `total_richness ~ precip_km * elev_km + (1 | region) + (1 | locality)`.
+
+Then use `predict(..., type = "response", re.form = NA)` to compare predicted richness at the 10th/90th percentile combinations of rainfall and elevation — `re.form = NA` asks for the **population-level** prediction, ignoring any specific region or locality.
+:::
+
+```{r}
+#| label: t7-sol
+
+glmm_precip_elev <- glmer(total_richness ~ precip_km * elev_km + (1 | region) + (1 | locality), data = gentry_summary, family = poisson)
+
+summary(glmm_precip_elev)
+
+quantile(gentry_summary$elev_km, c(0.1, 0.9), na.rm = TRUE)
+quantile(gentry_summary$precip_km, c(0.1, 0.9), na.rm = TRUE)
+
+Grid_elev_precip <- expand.grid(
+  precip_km = c(0.885, 4.000),
+  elev_km = c(0.050, 1.790)
+)
+
+Grid_elev_precip$predicted_richness <- predict(glmm_precip_elev, newdata = Grid_elev_precip, type = "response", re.form = NA) 
+
+Grid_elev_precip
+
+#Most richness at low elevation and high precipitation
+```
+
+**Guiding question:** `re.form = NA` gave you the population-average prediction. What do you think `re.form = NULL` (the default) would need, that `re.form = NA` doesn't, in order to run?
+
+# Part E — Seeing the Structure
+
+## Task 8 — Population curve vs. region-specific curves
+
+::: {.callout-important title="📝 Task 8"}
+Using `glmm_ri` (Task 3), get two sets of fitted values: the population-level curve (`re.form = NA`) and each locality's region-adjusted curve (`re.form = NULL`, the default).
+
+Plot both against `Precip`, colouring the region-specific points by `region`, with the population curve overlaid in black.
+:::
+
+```{r}
+#| label: t8-sol
+
+Fitted_curves <- gentry_summary |>
+  mutate(population_fit = predict(glmm_ri,
+                            type = "response", 
+                            re.form = NA),
+         region_fit = predict(glmm_ri,
+                              type = "response", 
+                              re.form = NULL))
+
+ggplot(data = Fitted_curves, aes(x = precip_km, y = region_fit, color = region)) +
+  geom_point() +
+  geom_line(aes(y = population_fit), color = "magenta") 
+
+```
+
+**Guiding question:** If a region's random intercept were exactly 0, where would its coloured points fall relative to the black line?
+
+# Part F — Choosing a Model
+
+## Task 9 — Testing terms properly
+
+::: {.callout-important title="📝 Task 9"}
+a)  Run `drop1(glmm_olre, test = "Chisq")` (Task 5's model) to test whether `precip_km` earns its place.
+
+b)  Compare `glmm_ri` and `glmm_olre` directly with `anova()`.
+
+Do both approaches agree on whether the OLRE is worth its extra parameter?
+:::
+
+```{r}
+#| label: t9-sol
+
+#a)
+drop1(glmm_ri2, test = "Chisq")
+# No the AIC is significantly smaller for the model with precipitation than when precip is droped.
+
+#b)
+anova(glmm_ri, glmm_ri2)
+drop1(glmm_ri, test = "Chisq")
+# The gmm_OLRE is still better than gmm_ri (significantly lower AIC). 
+```
+
+**Guiding question:** Both tests you just ran are, underneath, the same likelihood-ratio logic. What's actually different about the null hypothesis being tested in `drop1()` versus in `anova(glmm_ri, glmm_olre)`?
+
+## Task 10 — Capstone: the best-supported model
+
+::: {.callout-important title="📝 Task 10"}
+Fit every model from this practical that includes the `(1 | region) + (1 | locality)` structure — `precip_km` alone, `precip_km * climate`, `precip_km + climate`, `precip_km * elev_km`, `precip_km + elev_km`, and `precip_km + climate + elev_km` — on the same complete rows of data, and rank them by AIC.
+
+In one sentence, what does the evidence say drives richness across these 197 forest transects, once regional non-independence is properly accounted for?
+:::
+
+```{r}
+#| label: t10-sol
+
+model_list <- list("Precip" = glmer(total_richness ~ precip_km + (1 | region) + (1 | locality), data = gentry_summary, family = poisson),
+                   "Precip*climate" = glmer(total_richness ~ precip_km * climate + (1 | region) + (1 | locality), data = gentry_summary, family = poisson),
+                   "Precip+climate" = glmer(total_richness ~ precip_km + climate + (1 | region) + (1 | locality), data = gentry_summary, family = poisson),
+                   "Precip*Elev" = glmer(total_richness ~ precip_km * elev_km + (1 | region) + (1 | locality), data = gentry_summary, family = poisson),
+                   "Precip+Elev" = glmer(total_richness ~ precip_km + elev_km + (1 | region) + (1 | locality), data = gentry_summary, family = poisson),
+                   "Precip+climate+Elev" = glmer(total_richness ~ precip_km + elev_km + climate + (1 | region) + (1 | locality), data = gentry_summary, family = poisson))
+
+tibble(
+  model = names(model_list),
+  AIC   = map_dbl(model_list, AIC),
+) |> arrange(AIC)
+
+# Both precip, elev and climate has an effect on richness when region and location non-independence is accounted for with no interactions
+```
+
+**Guiding question:** This conclusion — additive effects, region mattering less once climate is included — echoes the earlier GLM-only practical closely. Given that this practical explicitly modelled the regional non-independence the GLM practical ignored, is that agreement reassuring, or does it just mean the nesting structure didn't matter much for *this particular* dataset?
+
+# Looking back
+
+Ten tasks, one thread: pseudoreplication doesn't go away just because you've already summarised your data once.
+
+- **A fixed-effects ANCOVA and a random intercept can answer a similar question at wildly different prices** — Task 2's 8 parameters versus Task 3's 1, for a comparable job.
+- **Random slopes need more groups than random intercepts do** — 4 regions were enough to estimate one shift each, but not enough to also estimate how the rainfall slope varies between them.
+- **A singular fit is information, not noise** — Task 4's came from too few groups; Task 6's came from a fixed effect making a random one redundant. Same warning, two different real causes.
+- **Overdispersion in a GLMM needs a GLMM-shaped fix** — no quasi-family exists for `glmer()`; an observation-level random effect (or a negative-binomial GLMM) does the equivalent job.
+- **`re.form` controls which curve you're asking for** — `NA` for the population average, `NULL` for locality- and region-specific fits — the same fixed/random split running all the way through to prediction.
