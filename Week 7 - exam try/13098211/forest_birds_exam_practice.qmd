@@ -1,0 +1,455 @@
+---
+title: "Forest Bird Diversity in Fragmented Landscapes: Exam Practice"
+author: "Emma Krüger Jensen"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+```{=html}
+<!--
+HOW TO USE THIS TEMPLATE
+=========================
+This is a skeleton, not a finished report. Every section below tells you
+WHAT belongs there and WHY, but none of it does the thinking for you.
+Replace the italic prompts with your own text, and the commented-out code
+chunks with your own code. Delete prompts once you've addressed them so
+the final rendered document reads as a clean, standalone piece of work.
+-->
+```
+
+## Introduction
+
+*In 2-4 sentences, introduce the system: forest fragmentation, patch characteristics, and livestock grazing as drivers of bird diversity in Victoria, Australia. End with one sentence stating the specific question your analysis addresses.*
+
+Clearing forest for agriculture and pine plantations confines bird species to small patches of native forest which likely result in a negative effect on bird diversity by removing and altering native habitats. Patch characteristics such as size, year since isolation, distance to nearest patches (small or big), altitude as well as livestock grazing within the patch can have varying effects on bird diversity. How does forest fragmentation, patch characteristics, and livestock grazing affect forest bird abundance based on a dataset consisting of observations from 56 forest patches in the Latrobe Valley, Victoria, Australia from 1980-1983.
+
+### Hypothesis
+
+*State your hypothesis as a chain of reasoning (mechanism), not just a predicted direction. Separate the hypothesis (the "why") from the prediction (the "what you expect to see in the data") so your reader can evaluate the logic, not just the result.*
+
+> **Hypothesis:** Habitat fragmentation and distubance will have a negative effect on bird abundance as their habitat is removed and altered thereby reducing the available habitat for the birds and favouring preferred habitat for aggressive, edge-dwelling species like the Noisy Miner who further reduce bird abundance.
+>
+> **Prediction:** I expect to see that a decrease in patch area as well as isolation (distances to nearest and larger patches) will have a negative effect on bird abundance while an increase in grazing in grazing intensity will further drive the abundance down. Furthermore I expect to see a little to no effect of altitude and years since isolation on bird abundance. To summarize I expect that small isolated patches with high grazing will have a small bird abundance, whilst big connected patches with low grazing will have a higher abundance.
+
+## Data Exploration
+
+### Load packages and data
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(car)
+library(GGally)
+library(patchwork)
+library(performance)
+library(MuMIn)
+
+birds <- read_csv("forest.birds.csv")
+
+# Checking the data to get to know what kind of dataframe i am dealing with
+str(birds)
+summary(birds)
+class(birds)
+head(birds)
+
+# Looking for NA
+which(is.na(birds)== TRUE)
+
+#Setting grazing as a factor and levels in order and years of isolation as an integer
+birds$grazing.intensity <- as.factor(birds$grazing.intensity)
+birds$grazing.intensity <- factor(birds$grazing.intensity, levels = c("light", "less than average", "average", "moderately heavy", "heavy"))
+
+birds$year.of.isolation <- as.integer(birds$year.of.isolation)
+str(birds)
+```
+
+*Before writing any code below, make sure you've read `forest_birds_metadata.txt` in full — including the data-cleaning and ecological notes at the end. Summarise here, in your own words, what each variable you plan to use represents and what data type it is (continuous, count, categorical).*
+
+**Variable characteristics**:
+
+Bird Abundance (Response *variable*): A Continuous (Count-based average) variable based on the average number of forest birds encountered during a standard 20-minute count session in the patch.
+
+Patch Area (*Predictor*): A continuous variable based on the total surface area of the isolated forest patch (ha).
+
+Year of Isolation (*Predictor*): A date (year) variable based on the year the patch was isolated.
+
+Distance to Nearest Patch (*Predictor*): A continuous variable based on the distance (km) from the edge of the patch to the edge of the nearest native forest patch
+
+Distance to Nearest Large Patch (*Predictor)*: A continuous variable based on the distance (km) from the edge of the patch to the edge of the nearest large native forest patch (\> 100 ha).
+
+Grazing Intensity (*Predictor*): A Categorical variable (5 levels) based on an assessment of domestic livestock grazing intensity within the patch from 1 being little to no grazing to 5 being heavy / intensive grazing.
+
+Altitude (*Predictor*): A continuous variable based on the average elevation (m) of the forest patch above mean sea level.
+
+Years Since Isolation (*Predictor*): An integer variable the number of years elapsed since the patch was completely isolated by land clearing.
+
+### Response variable
+
+*Examine the distribution of your response variable (e.g. species richness). Is it a count? Are zeros common? Does its spread suggest a particular family/distribution for later modelling?*
+
+```{r}
+#| label: explore-response
+
+# Making a histogram to explore the distribution of my response varaible.
+ggplot(data = birds, aes(x = abundance)) +
+  geom_histogram()
+
+# Seeing the distribution if log trasformed  
+log_abundance <- log(birds$abundance)
+hist(log_abundance)
+
+# My response is a continous variable based on an average of counts i.e. not a count, with no zeros and only positive values. The distribution is very 'lumpy' skewed based on the histogram. The histogram doesn't point to one obvious family so, i would so far consider gaussian.
+```
+
+### Predictors
+
+*Examine the distribution/range of each predictor you plan to use. Look for outliers or unusual observations.*
+
+```{r}
+#| label: explore-predictors
+
+#Exploring patch-area
+hist(birds$patch.area)
+# Seems there are two 'outliers' around a 1000 and 1750
+## Trying to log transform it to create remove scewness
+log_patch.area <- log(birds$patch.area)
+hist(log_patch.area)
+# Logging the predictor removes the skewness.I will use this moving forward as the text file also hints to this.
+birds$log_patch.area <- log(birds$patch.area)
+
+# Exploring year of isolation
+hist(birds$year.of.isolation)
+# No data for 1940-1950. With most data being from 1960-1970. 
+
+# Exploring years since isolation
+hist(birds$yrs.isolation)
+# Distribution is right-skewed.Trying to log it to remove skewness.
+log_yrs.isolation <- log(birds$yrs.isolation)
+hist(log_yrs.isolation)
+# Fixed skewness. Distribution is the identical reversed distribution to 'year of isolation'. I will therefore probably exclude year of isolation in my model, to reduce collinearity. But I will test for collinearity first.
+
+# Exploring distance to nearest patch 
+hist(birds$dist.nearest)
+# One 'outlier' at around 1500 and is also right-skewed. Trying to log it to remove skewness
+max(birds$dist.nearest)
+birds$log_dist.nearest <- log(birds$dist.nearest)
+hist(birds$log_dist.nearest)
+#Skewness approved did approve by logging it. But as the data must be assumed to be collected in a scientifically trustworthy way, i will so far include the outlier and wait to see what effect it has in a model.
+
+# Exploring distance to nearest large patch 
+hist(birds$dist.larger)
+shapiro.test(birds$dist.larger)
+# Distribution is right-skewed. Trying to log it to fix skewness
+birds$log_dist.larger <- log(birds$dist.larger)
+hist(birds$log_dist.larger)
+#Skewness did approve by logging it. But as the data must be assumed to be collected in a scientifically trustworthy way, i will so far include the outlier and wait to see what effect it has in a model.
+
+# Exploring grazing intensity
+barplot(table(birds$grazing.intensity))
+# Distribution is reasonably balanced, no empty or very small categories
+
+# Exploring altitude  
+hist(birds$altitude)
+# Distribution is reasonably balanced, no empty or very small categories
+
+```
+
+### Covariance and collinearity
+
+*Explore relationships between your response and each predictor, and between predictors themselves. Flag any pair of predictors that may be collinear or that may represent the same underlying process rather than independent ones.*
+
+```{r}
+#| label: covariance
+
+#Exploring collinearity between predictors
+str(birds)
+
+# years since/of isolation collinearity
+cor(birds$year.of.isolation, birds$yrs.isolation)
+# The correlation equals -1, meaning that the predictors are identical (as exptected) therefore i will not include year of isolation in my model as years of isolation is easier to interpret.
+
+# Checking collinearity for distance (large/nearest patch) as they have similar numbers when checking structure for birds.
+distance_model <- lm(abundance ~ dist.nearest + dist.larger, data = birds)
+vif(distance_model)
+cor(birds$dist.nearest, birds$dist.larger)
+# No collinearity as VIF < 5 and cor is not close to either 1 or -1.
+
+# Using ggpairs for testing for collinearity.
+predictors <- birds[,c("log_patch.area", 
+                       "dist.nearest", 
+                       "log_dist.larger",
+                       "altitude", 
+                       "yrs.isolation")]
+cor(predictors)
+ggpairs(birds[, c("log_patch.area", "dist.nearest", "log_dist.larger",
+                  "altitude", "yrs.isolation", "grazing.intensity")])
+
+# Checking the correlaion between grazing intensity and years of isolation
+ggplot(data = birds, aes(x = grazing.intensity, y = yrs.isolation)) +
+  geom_boxplot()
+
+# The ggpais and cor(predictors) show no colliniarity as non of the values are close to either 1 or -1. However the boxplot with years of isolation and grazing intensity shows that heavier grazing happens at very old isolated patches and is much higher than the other levels of grazing intensity. The two variables is probably partly confounded.
+
+# Checking for correlations with the response
+cor(birds$abundance, predictors)
+
+# The correlation is high between the reponse (abundance) and the logged patch area. It is weaker for distance to nearest and larger patch. 
+
+# Checking VIFs on a model with all predictors
+full_model <- lm(abundance ~ log_patch.area + dist.nearest + dist.larger +
+                   altitude + yrs.isolation + grazing.intensity, data = birds)
+car::vif(full_model)
+
+# The VIF table shows low that all GVIF^(1/(2*Df)) are below 2 and 3 which is the cutoff. I use GVIF^(1/(2*Df)) instead of VIF, as it "equals" out the different parameters for each predictor f.x. grazing intensity has 4 degrees of freedom. I will check it again for my final model
+ 
+#*Exploring predictors vs response*
+p_log_patch.area <- ggplot(data = birds, aes(x = log_patch.area, y = abundance)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) +
+  geom_smooth(colour = "red", se = FALSE)
+p_yrs.isolation <- ggplot(data = birds, aes(x = yrs.isolation, y = abundance)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) +
+  geom_smooth(colour = "red", se = FALSE)
+p_dist.nearest <- ggplot(data = birds, aes(x = dist.nearest, y = abundance)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) +
+  geom_smooth(colour = "red", se = FALSE)
+p_dist.larger <- ggplot(data = birds, aes(x = dist.larger, y = abundance)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) +
+  geom_smooth(colour = "red", se = FALSE)
+p_grazing.intensity <- ggplot(data = birds, aes(x = grazing.intensity, y = abundance)) +
+  geom_boxplot() 
+p_altitude <- ggplot(data = birds, aes(x = altitude, y = abundance)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) +
+  geom_smooth(colour = "red", se = FALSE)
+
+p_log_patch.area + p_yrs.isolation + p_dist.nearest + p_dist.larger + p_grazing.intensity + p_altitude
+
+# All plots seems to have an almost linear relationsship and i will therefore continue with the linear relationsship. In distance nearest the outlier at ~1500 is pulling the relationsship upwards quite a bit. I will see how much effect the logging of distance nearest has on my model and the see if I will change it. 
+```
+
+### Data quality checks
+
+*Note here: missing values, excess zeros, any observations that look like they don't belong, and how you plan to handle them (and why).*
+
+No missing values in the data or excess zeros since all predictor and responses are positive values.
+
+Years since/of isolation are identical (as exptected) based on the cor and VIF therefore i will not include year of isolation in my model as years of isolation is easier to interpret.
+
+Patch area has been logged as it was right skewed.
+
+Nearest distance has a outlier at around 1500. I will see how much logging distance will affect my model when fitting it.
+
+Since nearest distance and distance larger is both describing the magnitude of isolation in different ways. I will test how a model behaves with both of them and with only one of them, as the there is few observations in comparison with the amount of predictors.
+
+## Model Planning
+
+I expect the shape of the relationship to be linear since the relationship between the predictors and the response is linear. However I will test if i should use a linear model or a general linear model as I make my model based on the nomality of the residuals.
+
+It is likely a gaussian family as my response is a continous variable based on an average of counts i.e. not a count, with no zeros and only positive values. The distribution is very 'lumpy' based on the histogram, but is not showing any clear skewness
+
+I expect my residuals to be normally distributed since i will start out by making a linear model and not a generalized linear model. I will check the residuals by looking at linearity, noramlity of residuals, homoscedasiticity and indepence.
+
+I expect an interaction between log_patch.area × log_dist.nearest as small isolated patches might be more prone to lower abundance than larger less isolated patches. The reasoning is that large patches hold big enough populations to persist and to supply colonists even when isolated. Small patches depend on immigration to avoid local extinction, so isolation should hurt them more.
+
+## Methods
+
+*Describe, in prose, what you actually did: software/package versions, model structure, and how you will extract the relevant estimate(s) from the model output to evaluate your hypothesis.*
+
+All analyses were done in R version 4.6.1 (R Core Team) in RStudio on Posit Cloud, using a Quarto document. Data were handled with dplyr and plotted with ggplot2. Collinearity was assessed with the car package and exploratory correlation plots used GGally.
+
+Abundance was modelled with a linear model in the gaussian family, however i will consider the gamma family as well. I will use model diagnostics with R’s plot () method for lm objects.
+
+The predictions will be evaluated from the coefficient table of the final model summary() focusing on the size and direction of each estimate and its 95% confidence interval instead of the p-value alone. Overall model fit will be assessed with an F-test against an intercept-only model and with adjusted R².
+
+### Model specification
+
+*Present the model in words AND in mathematical notation, e.g.:*
+
+$$\text{abundance}_i \sim \text{Normal}(\mu_i, \sigma^2)$$ $$\mu_i = \beta_0 + \beta_1 \cdot \text{log\_patch.area}_i + \beta_2 \cdot \text{dist.nearest}_i + \beta_2 \cdot \text{dist.larger}_i + \beta_3 \cdot \text{altitude}_i + \beta_4 \cdot \text{yrs.isolation}_i$$
+
+$$\quad + \; \beta_5 \cdot (\text{log\_patch.area}_i \times \text{log\_dist.nearest}_i) + \gamma_{\text{grazing}[i]}$$
+
+```{r}
+#| label: fit-model
+
+model_gaus <- lm(abundance ~ log_patch.area * dist.nearest + dist.larger +
+                   altitude + yrs.isolation + grazing.intensity, data = birds) 
+
+```
+
+## Model Validation
+
+*Check the assumptions you identified above. Confirm the model explains meaningfully more variation than a null (intercept-only) model.*
+
+```{r}
+#| label: validate-model
+
+# Comparing the models with gaussian non-logged distance model, gausian model with logged distances and a model with gamma family to check if that is a better fit
+
+model_log <- lm(abundance ~ log_patch.area * log_dist.nearest + log_dist.larger +
+                  altitude + yrs.isolation + grazing.intensity, data = birds)
+model_gamma <- glm(abundance ~ log_patch.area * dist.nearest + altitude + dist.larger +
+                     yrs.isolation + grazing.intensity,
+                   data = birds, family = Gamma(link = "log"))
+
+AIC(model_gaus, model_log, model_gamma)          # same response, so AIC is valid here
+
+# The model with gamma family has a much higher AIC. The gaussian models have similar AIC values, so i will chheck the residuals for each model, to see which fits the family the best. 
+
+# Checking residuals for lm model
+plot(model_gaus)
+# Residuals vs. fitted line (LINEARITY): No clear curvature; slight downturn at the highest fitted values, based on very few sites.
+# QQ-plot (NORMALITY OF RESIDUALS): Mild departure in both tails, driven by sites 18, 31 and 48.
+# Scale location (HOMOSCEDASITICITY): Slight tendency for spread to increase with fitted values; not strong enough to be a clear violation.
+# Residuals vs. leverage (INDEPENDENCE): Site 48 (the ~1400-1500 m site) now sits at a leverage of about 0.72 and right at the Cook’s distance 1 contour. One site has far more pull on the fit, and Cook’s distance near 1 is the usual threshold for “this point is influencing your coefficients”.
+
+plot(model_log) 
+# The Q-Q, Scale-Location and Residuals vs. Fitted plots: they look almost the same as the logged model. The leverage plot is where the two models really differ, and it matters for choosing between them. 
+# Residuals vs. leverage (INDEPENDENCE): The highest leverage was about 0.54, with no point near either contour. The logging of the distances smooths out the independence of the observations.
+
+# Overall: Gaussian lm assumptions are reasonably met. No strong non-linearity, mild heavy tails, a mild increase in variance with the fitted values, and no influential points when logged. There is no clear reason to switch to a Gamma model, but logging the model levels out the leverage point (site 48).
+
+# Checking predictors, with/without only one distance predictor (dist.nearest) and with/without: interactions
+model_int_one.dist <- lm(abundance ~ log_patch.area * log_dist.nearest +
+                  altitude + yrs.isolation + grazing.intensity, data = birds)
+model_no.int_one.dist <- lm(abundance ~ log_patch.area + log_dist.nearest + altitude + yrs.isolation + grazing.intensity, data = birds)
+
+# Testing which model is best
+AIC(model_log, model_int_one.dist, model_no.int_one.dist)
+
+# Checking which model is best with/without yrs.isolation and altitude as my hypothesis stated that they would have little effect.
+model_no.alt <- lm(abundance ~ log_patch.area + log_dist.nearest + yrs.isolation + grazing.intensity, data = birds)
+model_no.iso <- lm(abundance ~ log_patch.area + log_dist.nearest + altitude + grazing.intensity, data = birds)
+model_no.both <- lm(abundance ~ log_patch.area + log_dist.nearest + grazing.intensity, data = birds)
+
+AIC(model_no.alt, model_no.iso, model_no.both, model_no.int_one.dist)
+# Dropping either predictor lowers AIC by about 1.8 to 1.9, and dropping both lowers it by 3.7. So by AIC, the data prefer the model with only log_patch.area, log_dist.nearest and grazing.intensity. Neither altitude nor years since isolation improves the fit enough to pay for its parameter.
+#Altitude was correlated with patch area (0.39), so its marginal correlation with abundance was probably patch area showing through indirectly. 
+#Years since isolation overlaps with grazing (the “less than average” group is the old patches), and its GVIF of 3.25 is the highest in the table. Grazing probably absorbs most of that signal.
+
+# Checking if there is a big difference between the coefficients in each model, to justify to leave them out.
+cbind(reduced = coef(model_no.both)[c("log_patch.area", "log_dist.nearest")],
+      full    = coef(model_no.int_one.dist)[c("log_patch.area", "log_dist.nearest")])
+coef(model_no.both); coef(model_no.int_one.dist)   # compare the grazing contrasts too
+
+#Removing altitude and years since isolation changed the estimates for patch area and grazing very little (e.g. heavy grazing: -11.8 vs. -12.1).
+# I will be dropping them as the data don’t need them for a good model. The difference between the coefficients are small. 
+# The model with no interaction and with only one measure of distance is my best and final model, as it has the lowest AIC.
+
+final_model <- lm(abundance ~ log_patch.area + log_dist.nearest + grazing.intensity,
+                  data = birds)
+
+# Checking the residuals of the final model
+plot(final_model)
+# Residuals vs. fitted line (LINEARITY): No clear curvature; slight downturn at the highest fitted values, based on very few sites.
+# QQ-plot (NORMALITY OF RESIDUALS): Mild departure in both tails, driven by sites 18, 31 and 48.
+# Scale location (HOMOSCEDASITICITY): Slight tendency for spread to increase with fitted values; not strong enough to be a clear violation.
+# Residuals vs. leverage (INDEPENDENCE): No point near either contour.
+
+# Checking collinearity
+car::vif(final_model)
+performance::check_model(final_model)
+# VIF table shows that all GVIF^(1/(2*Df)) are below 2 and 3 which is the cutoff. I use GVIF^(1/(2*Df)) instead of VIF, as it "equals" out the different parameters for each predictor.
+
+# Check vs. intercept model
+null_model <- lm(abundance ~ 1, data = birds)
+anova(null_model, final_model, test = "Chisq")
+#p < 2.2e-16, so the three predictors together explain significantly more than the intercept alone.
+
+# Looking at the model
+summary(final_model)
+car::Anova(final_model)
+
+# Patch area: Strong. Each one-unit increase in log area adds about 3.1 to abundance.
+# Distance: No evidence of an effect. 
+# Grazing (all levels except heavy): Not significantly different from light grazing
+# Grazing (heavy): About 12 fewer birds than light grazing. From the ANOVA test i know grazing matters overall, and the coefficients show that the effect comes from the heavy level.
+# R^2: Adjusted R^2 is high (0.6938)
+
+```
+
+The final model explains significantly more variation than an intercept-only model (F-test p \< 0.001, R² ≈ 0.73), and the diagnostics showed no serious violations, apart from mild heavy tails in the residuals and a slight rise in spread at high fitted values. Caveats are the small sample (56 sites).
+
+## Results
+
+*Present only the output relevant to your hypothesis. Favour effect sizes and their uncertainty over p-values alone — a reader should come away knowing the magnitude of the effect, not just whether it was "significant".*
+
+```{r}
+#| label: results-table
+
+# Looking at the model
+summary(final_model)
+car::Anova(final_model)
+broom::tidy(final_model, conf.int = TRUE)
+
+# Patch area: Strong. Each one-unit increase in log area adds about 3.1 to abundance.
+# Distance: No evidence of an effect. 
+# Grazing (all levels except heavy): Not significantly different from light grazing
+# Grazing (heavy): About 12 fewer birds than light grazing. From the ANOVA test i know grazing matters overall, and the coefficients show that the effect comes from the heavy level.
+# R^2: Adjusted R^2 is high (0.6938)
+```
+
+```{r}
+#| label: results-figure
+
+area_seq <- seq(min(birds$log_patch.area), max(birds$log_patch.area), length.out = 100)
+
+grid_area_graz <- expand.grid(
+  log_patch.area    = area_seq,
+  log_dist.nearest  = mean(birds$log_dist.nearest),
+  grazing.intensity = levels(birds$grazing.intensity)
+)
+grid_area_graz$grazing.intensity <- factor(grid_area_graz$grazing.intensity,
+                                           levels = levels(birds$grazing.intensity))
+
+pr <- predict(final_model, newdata = grid_area_graz, interval = "confidence")
+grid_area_graz <- cbind(grid_area_graz, pr)
+
+ggplot(grid_area_graz, aes(x = log_patch.area, y = fit,
+                           colour = grazing.intensity, fill = grazing.intensity)) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = 0.15, colour = NA) +
+  geom_line(linewidth = 1) +
+  labs(x = "Log patch area", y = "Predicted abundance",
+       colour = "Grazing", fill = "Grazing")
+
+```
+
+### Predictions
+
+*Optional but encouraged: generate model predictions across the range of your key predictor(s), holding others at sensible values, to illustrate the estimated effect visually.*
+
+```{r}
+#| label: predictions
+
+
+# I have used 14 hours on the assignment now
+
+
+# newdata <- expand.grid(...)
+# predict(model, newdata, type = "response", se.fit = TRUE)
+```
+
+## Discussion
+
+*Return explicitly to your hypothesis: was it supported, partially supported, or not supported? What is the ecological interpretation of the effect size you found? What are the limitations of your data or model, and what would you do differently with more time or data?*
+
+## References
+
+*Packages and any external sources used.*
